@@ -28,3 +28,4 @@ textarea,input[type=text]{width:100%;border:2px solid var(--line);background:#ff
 [hidden]{display:none!important}
 .hero::before{content:'';position:absolute;inset:-45vh -14vw -45vh -20vw;z-index:-1;background:radial-gradient(closest-side,#120805c4,#1208057a 45%,#12080500);pointer-events:none}@media(max-aspect-ratio:1/1){.hero::before{inset:-20px 0 auto 0;height:44vh}}
 .btn.ghost{background:#1c0f0a73}#tags span{background:#24120cc4}.pic img{border-radius:9px}
+@media(max-width:720px){.dock{left:8px;right:8px;transform:none;display:grid;grid-template-columns:repeat(4,1fr);max-width:none;overflow:visible}.dock button{min-width:0;padding:7px 2px 6px;font-size:12px;white-space:normal;line-height:1.1}}

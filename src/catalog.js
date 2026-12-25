@@ -19,5 +19,5 @@ export const SKIES = {
   morning: { name: 'Christmas morning', moon: '#fff0d8', key: 2.4, fill: 1.15, sky: '#ffeccc', ground: '#a88a6c', off: .5, room: .82, env: .5 },
 };
 export const FLAKE = { snow: 'Snow', glitter: 'Gold glitter', stars: 'Stars', biscuit: 'Gingerbread people' }; export const BASES = { wood: 'Carved wood', brass: 'Brass', marble: 'Marble', biscuit: 'Biscuit and icing' };
-export const JINGLES = { musicbox: 'Music box', bouncy: 'Bouncy bells', jazz: 'Fireside jazz', chip: 'Pixel snow', lofi: 'Slow snowfall', brass: 'Village band' };
+export const JINGLES = { jazz: 'Fireside jazz', bouncy: 'Bouncy bells', chip: 'Pixel snow', lofi: 'Slow snowfall', brass: 'Village band' };
 export const PARTS = { nose: 'Nose', hat: 'Hat', scarf: 'Scarf', arms: 'Arms', buttons: 'Buttons', glasses: 'Glasses', moustache: 'Moustache', wings: 'Wings' }; export const SHAPES = { ball: 'Ball', drop: 'Drop', star: 'Star', heart: 'Heart', bell: 'Bell' };
