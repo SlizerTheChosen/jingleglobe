@@ -6,7 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { MODELS, SKIES } from './catalog.js';
-import { rng, clamp, lerp } from './util.js';
+import { rng, clamp, lerp, asset } from './util.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const mat = (color, o = {}) => new T.MeshStandardMaterial({ color, roughness: .75, ...o });
@@ -72,7 +72,7 @@ export class World {
   }
   async setSky(id, now) {
     const s = SKIES[id] ? id : 'fireside', q = SKIES[s]; if (this.place === s) return; this.place = s; const P = this.P;
-    const tx = await (this.places[s] ??= new T.TextureLoader().loadAsync(`places/${s}.webp`).then(t => { t.colorSpace = T.SRGBColorSpace; t.wrapS = T.MirroredRepeatWrapping; t.generateMipmaps = true; t.minFilter = T.LinearMipmapLinearFilter; return t; }).catch(() => null)); if (!tx || this.place !== s) return;
+    const tx = await (this.places[s] ??= new T.TextureLoader().loadAsync(asset(`places/${s}.webp`)).then(t => { t.colorSpace = T.SRGBColorSpace; t.wrapS = T.MirroredRepeatWrapping; t.generateMipmaps = true; t.minFilter = T.LinearMipmapLinearFilter; return t; }).catch(() => null)); if (!tx || this.place !== s) return;
     P.pb.value = tx; P.ob.value = q.off; P.rb.value = q.room; const c = [this.moon.color.clone(), this.hemi.color.clone(), this.hemi.groundColor.clone()], t = [q.moon, q.sky, q.ground].map(x => new T.Color(x)), mi = this.moon.intensity, hi = this.hemi.intensity;
     P.pk.value = 1; const env = this.pm.fromScene(this.envS, 0, .1, 400).texture; P.pk.value = 0; this.env?.dispose(); this.env = this.inner.environment = this.outer.environment = env; this.inner.environmentIntensity = q.env; this.outer.environmentIntensity = 1;
     this.tween(now ? 1 : 1300, k => { P.pk.value = k; this.moon.color.lerpColors(c[0], t[0], k); this.hemi.color.lerpColors(c[1], t[1], k); this.hemi.groundColor.lerpColors(c[2], t[2], k); this.moon.intensity = lerp(mi, q.key, k); this.hemi.intensity = lerp(hi, q.fill, k); }, ease, () => { P.pa.value = tx; P.oa.value = q.off; P.ra.value = q.room; P.pk.value = 0; });
@@ -137,7 +137,7 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
   setFlakes(k) { const f = FLAKES[k] || FLAKES.snow; this.snowU.map.value = flakeTex[k] || glowTex; this.snowU.col.value.set(f[0]); this.snowU.sz.value = f[1]; this.snowU.op.value = f[2]; }
   shake(p = 1) { this.shakeE = Math.min(1.3, (this.shakeE || 0) + p); }
   #base() { this.baseG = new T.Group(); this.outer.add(this.baseG);
-    const wood = new T.TextureLoader().load('places/table.webp'); wood.colorSpace = T.SRGBColorSpace; wood.wrapS = wood.wrapT = T.MirroredRepeatWrapping; wood.anisotropy = 8;
+    const wood = new T.TextureLoader().load(asset('places/table.webp')); wood.colorSpace = T.SRGBColorSpace; wood.wrapS = wood.wrapT = T.MirroredRepeatWrapping; wood.anisotropy = 8;
     const m = new T.ShaderMaterial({ transparent: true, uniforms: { ...this.P, wood: { value: wood }, warm: { value: 1 } }, vertexShader: 'varying vec2 p;varying vec3 w;void main(){p=position.xy;vec4 q=modelMatrix*vec4(position,1.);w=q.xyz;gl_Position=projectionMatrix*viewMatrix*q;}',
       fragmentShader: ROOM + `uniform sampler2D wood;varying vec2 p;varying vec3 w;void main(){float d=length(p);vec3 V=normalize(w-cameraPosition);float far=distance(w,cameraPosition);float b=clamp(abs(far-26.)*.16-.6,0.,4.5);vec3 a=texture2D(wood,p/15.,b).rgb;
       vec3 up=room(normalize(vec3(V.x,.32,V.z)),5.);vec3 c=a*(.16+up*1.35);c+=a*vec3(1.,.62,.32)*exp(-max(d-4.7,0.)*.42)*1.15;float F=.05+.6*pow(1.-max(-V.y,0.),4.);c+=room(reflect(V,vec3(0.,1.,0.)),3.2)*F*(.5+a.r);
@@ -160,7 +160,7 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
   load(kind) {
     return this.cache[kind] ??= (async () => {
       const d = MODELS[kind] || {}; let o;
-      try { o = (await this.loader.loadAsync(`models/${kind}.glb`)).scene; } catch { o = this.#stand(kind); }
+      try { o = (await this.loader.loadAsync(asset(`models/${kind}.glb`))).scene; } catch { o = this.#stand(kind); }
       const g = new T.Group(); g.add(o); o.rotation.y = d.yaw ?? 0; o.updateMatrixWorld(true);
       let b = new T.Box3().setFromObject(g); const s = (d.h || 1.4) / (b.max.y - b.min.y); o.scale.multiplyScalar(s); o.updateMatrixWorld(true);
       b = new T.Box3().setFromObject(g); o.position.x -= (b.min.x + b.max.x) / 2; o.position.z -= (b.min.z + b.max.z) / 2; o.position.y -= b.min.y + (d.sink || 0); g.userData.box = new T.Box3().setFromObject(g); return g;
