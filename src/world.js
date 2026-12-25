@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { MODELS, SKIES } from './catalog.js';
 import { rng, clamp, lerp, asset, bytes } from './util.js';
@@ -35,23 +36,27 @@ export class World {
     this.lite = lite; this.canvas = canvas; this.t = 0; this.tweens = []; this.things = new Map(); this.G = 5.2; this.R = 7; this.busy = false;
     const r = this.r = new T.WebGLRenderer({ canvas, antialias: !lite, powerPreference: 'high-performance' });
     r.toneMapping = T.ACESFilmicToneMapping; r.toneMappingExposure = 1.05; r.shadowMap.enabled = true; r.shadowMap.type = T.PCFSoftShadowMap; r.shadowMap.autoUpdate = false;
-    this.cam = new T.PerspectiveCamera(32, 1, .1, 400);
+    this.cam = new T.PerspectiveCamera(32, 1, .5, 400);
     this.inner = new T.Scene(); this.outer = new T.Scene();
     
     this.rt = new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples: lite ? 2 : 4 });
     this.orbit = { yaw: .5, pitch: .2, dist: 24, target: V(0, .4, 0), vy: 0, vp: 0 }; this.goal = null;
     this.loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); this.loader.register(p => { p.loadImageSource = async i => { const d = p.json.images[i], b = await p.getDependency('bufferView', d.bufferView), t = new T.Texture(await createImageBitmap(new Blob([b], { type: d.mimeType }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })); t.needsUpdate = true; return t; }; return { name: 'inline_images' }; }); this.cache = {};
     this.#sky(); this.#ground(); this.#glass(); this.#snow(); this.#base();
-    this.composer = new EffectComposer(r, new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples: lite ? 0 : 4 }));
+    this.composer = new EffectComposer(r, new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples: lite ? 0 : 2 }));
     this.composer.addPass(new RenderPass(this.outer, this.cam));
-    this.bloom = new UnrealBloomPass(new T.Vector2(4, 4), .38, .7, .82); this.composer.addPass(this.bloom);
+    // one bad pixel would be smeared by the glow into big black blocks, so bad pixels are swapped for a good neighbour first
+    this.composer.addPass(new ShaderPass({ uniforms: { tDiffuse: { value: null } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position,1.);}', fragmentShader: `uniform sampler2D tDiffuse;varying vec2 u;
+      bool ok(vec3 c){return !any(isnan(c))&&!any(isinf(c))&&c.r>=0.&&c.g>=0.&&c.b>=0.&&c.r<=100.&&c.g<=100.&&c.b<=100.;}
+      void main(){vec3 c=texture2D(tDiffuse,u).rgb;if(!ok(c)){vec2 p=1./vec2(textureSize(tDiffuse,0));vec3 g=vec3(.18,.12,.09);for(int i=1;i<5;i++){float d=float(i)*2.;vec3 a=texture2D(tDiffuse,u+p*vec2(d,0.)).rgb,b=texture2D(tDiffuse,u-p*vec2(d,0.)).rgb,e=texture2D(tDiffuse,u+p*vec2(0.,d)).rgb;if(ok(a)){g=a;break;}if(ok(b)){g=b;break;}if(ok(e)){g=e;break;}}c=g;}gl_FragColor=vec4(min(c,vec3(12.)),1.);}` }));
+    this.bloom = new UnrealBloomPass(new T.Vector2(4, 4), .16, .55, 1); this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.village = new T.Group(); this.inner.add(this.village);
     this.strings = new T.Group(); this.inner.add(this.strings);
-    this.resize(); addEventListener('resize', () => this.resize());
+    this.resize(); canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; this.want = 1; this.onlost?.(true); }); canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.stale = true; this.dirty(); const id = this.place; this.place = null; this.setSky(id, true); this.onlost?.(false); }); addEventListener('resize', () => this.stale = true);
   }
   resize() {
-    const w = innerWidth, h = innerHeight; this.maxDpr = this.lite ? 1.5 : 2; this.dpr ??= Math.min(devicePixelRatio, this.maxDpr);
+    const w = innerWidth, h = innerHeight; this.maxDpr = this.lite ? 1.5 : 2; this.want ??= Math.min(devicePixelRatio, this.maxDpr); this.dpr = Math.max(.75, Math.min(this.want, Math.sqrt((this.lite ? 1.6e6 : 3e6) / Math.max(1, w * h))));
     this.r.setPixelRatio(this.dpr); this.r.setSize(w, h, false); this.composer.setPixelRatio(this.dpr); this.composer.setSize(w, h);
     this.rt.setSize(w * this.dpr, h * this.dpr); this.glassMat.uniforms.res.value.set(w * this.dpr, h * this.dpr);
     this.cam.aspect = w / h; const s = this.shift || [0, 0]; if (s[0] || s[1]) this.cam.setViewOffset(w, h, -s[0] * w, -s[1] * h, w, h); else this.cam.clearViewOffset(); this.cam.updateProjectionMatrix();
@@ -67,7 +72,7 @@ export class World {
     this.inner.add(this.skyIn = mk(.8, .6)); this.outer.add(this.skyOut = mk(1, 0)); this.pm = new T.PMREMGenerator(this.r); this.envS = new T.Scene(); this.envS.add(mk(1.6, 3));
     this.hemi = new T.HemisphereLight(0xffcf9e, 0x4a3c55, .8); this.inner.add(this.hemi);
     const k = this.moon = new T.DirectionalLight(0xbcd0ff, 2); k.position.set(-7, 12, 7); k.castShadow = true; k.shadow.mapSize.setScalar(this.lite ? 1024 : 2048); k.shadow.bias = -.0006; k.shadow.normalBias = .03; this.inner.add(k);
-    this.fire = new T.PointLight(0xffa64d, 26, 16, 1.8); this.fire.position.set(0, 2.6, 0); this.inner.add(this.fire);
+    this.fire = new T.PointLight(0xffa64d, 15, 16, 1.8); this.fire.position.set(0, 2.6, 0); this.inner.add(this.fire);
     this.lampO = new T.DirectionalLight(0xffd7a8, 1.3); this.lampO.position.set(5, 7, 8); this.outer.add(this.lampO);
   }
   async setSky(id, now) {
@@ -81,7 +86,7 @@ export class World {
   #ground() {
     this.snowMat = mat('#e9eefb', { roughness: .92 });
     this.snowMat.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 wp;').replace('#include <begin_vertex>', '#include <begin_vertex>\nwp=position;');
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 wp;float hh(vec2 p){return fract(sin(dot(p,vec2(41.,289.)))*45758.);}').replace('#include <emissivemap_fragment>', 'float sp=step(.994,hh(floor(wp.xz*70.)));totalEmissiveRadiance+=sp*vec3(.35,.42,.6);'); };
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 wp;float hh(vec2 p){return fract(sin(dot(p,vec2(41.,289.)))*45758.);}').replace('#include <emissivemap_fragment>', 'vec2 sq=wp.xz*46.;float sp=step(.992,hh(floor(sq)))*smoothstep(.5,.1,length(fract(sq)-.5))*smoothstep(9.,4.,length(vViewPosition));totalEmissiveRadiance+=sp*vec3(.14,.16,.22);'); };
     this.land = new T.Group(); this.inner.add(this.land);
   }
   #buildLand() {
@@ -100,24 +105,24 @@ export class World {
   setSize(rings) { const G = [5, 5, 6.5, 8.1, 9.7, 11.3][clamp(rings, 0, 5)]; if (this.G === G && this.floor) return; this.G = G; this.railR = G - .72; this.R = G * 1.24; this.globe.scale.setScalar(this.R); this.snowU.R.value = this.R; this.globeY = this.R * .42; this.globe.position.y = this.snow.position.y = this.globeY; this.baseG.scale.setScalar(G / 5); this.baseG.position.y = -G * .16; this.table.scale.setScalar(G / 5); this.table.position.y = -G * .16 - 2.1 * G / 5; this.#buildLand(); if (!this.goal) this.home(true); }
   #glass() {
     this.frostC = document.createElement('canvas'); this.frostC.width = this.lite ? 1024 : 2048; this.frostC.height = this.frostC.width / 2; this.frostG = this.frostC.getContext('2d'); this.frostT = new T.CanvasTexture(this.frostC);
-    this.glassMat = new T.ShaderMaterial({ transparent: false, uniforms: { ...this.P, map: { value: this.rt.texture }, res: { value: new T.Vector2() }, frost: { value: 0 }, marks: { value: this.frostT }, t: { value: 0 } },
+    this.glassMat = new T.ShaderMaterial({ transparent: false, uniforms: { ...this.P, map: { value: this.rt.texture }, res: { value: new T.Vector2() }, frost: { value: 0 }, k: { value: 1 }, marks: { value: this.frostT }, t: { value: 0 } },
       vertexShader: 'varying vec3 n,v,w;varying vec2 u;void main(){u=uv;w=normal;vec4 p=modelViewMatrix*vec4(position,1.);n=normalize(normalMatrix*normal);v=normalize(-p.xyz);gl_Position=projectionMatrix*p;}',
       fragmentShader: ROOM + `
 vec3 inverseTransformDirection(vec3 d,mat4 m){return normalize((vec4(d,0.)*m).xyz);}
-uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 n,v,w;varying vec2 u;
+uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t,k;varying vec3 n,v,w;varying vec2 u;
       float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
       float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
       float fb(vec2 p){float a=0.,s=.5;for(int i=0;i<5;i++){a+=s*ns(p);p=p*2.1+3.;s*=.5;}return a;}
-      void main(){vec3 N=normalize(n),E=normalize(v);float f=pow(1.-max(dot(N,E),0.),2.);vec2 q=gl_FragCoord.xy/res;
-      float bend=min(pow(f,1.8),.55);vec2 o=N.xy*bend*vec2(res.y/res.x,1.);
-      float mk=texture2D(marks,u).r;float fz=fb(w.xy*7.+w.z*4.);float fr=clamp(frost*(.72+.35*fz)*(1.-mk*.96),0.,1.);
+      void main(){vec3 N=normalize(n),E=normalize(v);float ne=clamp(1.-dot(N,E),0.,1.);float f=ne*ne;vec2 q=gl_FragCoord.xy/res;
+      float bend=min(pow(f+1e-6,1.8),.55)*k;vec2 o=N.xy*bend*vec2(res.y/res.x,1.);
+      float mk=texture2D(marks,u).r*k;float fz=fb(w.xy*7.+w.z*4.);float fr=clamp(k*frost*(.72+.35*fz)*(1.-mk*.96),0.,1.);
       vec2 j=(vec2(h(gl_FragCoord.xy),h(gl_FragCoord.yx+7.))-.5)*.05*fr;vec3 c;
       c.r=texture2D(map,q-o*.24+j).r;c.g=texture2D(map,q-o*.247+j).g;c.b=texture2D(map,q-o*.254+j).b;
       vec3 ice=mix(vec3(.42,.52,.72),vec3(.8,.88,1.),fz);c=mix(c,c*.35+ice*.42,fr);
       c+=mk*(1.-frost)*vec3(.62,.75,1.)*.55;
-            float arc=smoothstep(.028,.0,abs(length(N.xy)-.9))*smoothstep(.25,1.,dot(normalize(N.xy),normalize(vec2(-.75,.66))));float arc2=smoothstep(.016,.0,abs(length(N.xy)-.93))*smoothstep(.7,1.,dot(normalize(N.xy),normalize(vec2(.8,-.6))));
-      float hot=smoothstep(.055,.0,length(N.xy-vec2(-.5,.62))-.028);
-      vec3 rf=inverseTransformDirection(reflect(-E,N),viewMatrix);float fr2=.035+.75*pow(1.-max(dot(N,E),0.),3.2);c=c*(1.-fr2*.55)+room(rf,1.5)*fr2*1.5;c+=arc*vec3(1.,.93,.84)*.28+arc2*vec3(1.,.78,.55)*.22;gl_FragColor=vec4(c,1.);}` });
+            vec2 nd=N.xy/max(length(N.xy),1e-4);float arc=(1.-smoothstep(.0,.028,abs(length(N.xy)-.9)))*smoothstep(.25,1.,dot(nd,normalize(vec2(-.75,.66))));float arc2=(1.-smoothstep(.0,.016,abs(length(N.xy)-.93)))*smoothstep(.7,1.,dot(nd,normalize(vec2(.8,-.6))));
+      float hot=1.-smoothstep(.0,.055,length(N.xy-vec2(-.5,.62))-.028);
+      vec3 rf=inverseTransformDirection(reflect(-E,N),viewMatrix);float fr2=k*(.035+.75*pow(ne+1e-5,3.2));c=c*(1.-fr2*.55)+room(rf,1.5)*fr2*1.5;c+=k*(arc*vec3(1.,.93,.84)*.28+arc2*vec3(1.,.78,.55)*.22);gl_FragColor=vec4(c,1.);}` });
     this.globe = new T.Mesh(new T.SphereGeometry(1, 96, 64), this.glassMat); this.outer.add(this.globe); this.drawFrost([]);
   }
   drawFrost(strokes) { const g = this.frostG, w = this.frostC.width, h = this.frostC.height; g.fillStyle = '#000'; g.fillRect(0, 0, w, h); g.strokeStyle = '#fff'; g.lineCap = g.lineJoin = 'round'; g.shadowColor = '#fff'; for (const s of strokes) { g.lineWidth = w * .0052 * (s.w || 1); g.shadowBlur = w * .002; g.beginPath(); s.p.forEach(([x, y], i) => i ? g.lineTo(x * w, (1 - y) * h) : g.moveTo(x * w, (1 - y) * h)); if (s.p.length === 1) g.lineTo(s.p[0][0] * w + .1, (1 - s.p[0][1]) * h); g.stroke(); } g.shadowBlur = 0; this.frostT.needsUpdate = true; }
@@ -140,7 +145,7 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
     const wood = new T.TextureLoader().load(asset('places/table.webp')); wood.colorSpace = T.SRGBColorSpace; wood.wrapS = wood.wrapT = T.MirroredRepeatWrapping; wood.anisotropy = 8;
     const m = new T.ShaderMaterial({ transparent: true, uniforms: { ...this.P, wood: { value: wood }, warm: { value: 1 } }, vertexShader: 'varying vec2 p;varying vec3 w;void main(){p=position.xy;vec4 q=modelMatrix*vec4(position,1.);w=q.xyz;gl_Position=projectionMatrix*viewMatrix*q;}',
       fragmentShader: ROOM + `uniform sampler2D wood;varying vec2 p;varying vec3 w;void main(){float d=length(p);vec3 V=normalize(w-cameraPosition);float far=distance(w,cameraPosition);float b=clamp(abs(far-26.)*.16-.6,0.,4.5);vec3 a=texture2D(wood,p/15.,b).rgb;
-      vec3 up=room(normalize(vec3(V.x,.32,V.z)),5.);vec3 c=a*(.16+up*1.35);c+=a*vec3(1.,.62,.32)*exp(-max(d-4.7,0.)*.42)*1.15;float F=.05+.6*pow(1.-max(-V.y,0.),4.);c+=room(reflect(V,vec3(0.,1.,0.)),3.2)*F*(.5+a.r);
+      vec3 up=room(normalize(vec3(V.x,.32,V.z)),5.);vec3 c=a*(.16+up*1.35);c+=a*vec3(1.,.62,.32)*exp(-max(d-4.7,0.)*.42)*1.15;float F=.05+.6*pow(clamp(1.+V.y,1e-5,1.),4.);c+=room(reflect(V,vec3(0.,1.,0.)),3.2)*F*(.5+a.r);
       c*=mix(.1,1.,smoothstep(4.3,6.6,d));float al=1.-smoothstep(11.4,13.2,d);gl_FragColor=vec4(c,al);}` });
     this.table = new T.Mesh(new T.CircleGeometry(13.4, 96), m); this.table.rotation.x = -Math.PI / 2; this.outer.add(this.table); this.shift = [0, 0]; }
   setBase(kind = 'wood', name = '') {
@@ -184,14 +189,14 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
           vec3 w=pow(uWall,vec3(.4545))*(l*1.75),r=pow(uRoof,vec3(.4545))*(l*1.6);vec3 w2=mix(w,c,uPat>0?(1.-pt)*.85:0.);
           c=mix(c,w2,bis*uWallA*(1.-up)*(1.-paneM));c=mix(c,r,bis*uRoofA*up*(1.-paneM));if(uPat>0&&uWallA<.5)c=mix(c,vec3(.97,.94,.88)*mix(.8,1.,l),bis*pt*(1.-up)*.8*(1.-paneM));
           diffuseColor.rgb=pow(max(c,0.),vec3(2.2));}`)
-          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance+=paneM*uGlow*paneC*1.9*uLit;diffuseColor.rgb*=1.-paneM*.6;'); }; m.customProgramCacheKey = () => 'biscuit'; });
+          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance+=paneM*uGlow*paneC*.8*uLit;diffuseColor.rgb*=1.-paneM*.6;'); }; m.customProgramCacheKey = () => 'biscuit'; });
     return g;
   }
   async put(id, kind, look, x, z, rot = 0, scale = 1, drop = false, extra = {}) {
     const tok = Symbol(); this.pending ??= new Map(); this.pending.set(id, tok); const g = await this.make(kind, look); if (this.pending.get(id) !== tok) return null; this.pending.delete(id); this.remove(id);
     const w = new T.Group(); w.add(g); w.userData = { id, kind, look, ...extra }; const y = this.height(x, z); w.position.set(x, y, z); w.rotation.y = rot; w.scale.setScalar(scale); w.model = g; this.village.add(w); this.things.set(id, w);
-    if (MODELS[kind]?.group === 'house') { const c = look.glow || '#ffb45a', b = g.userData.box, s = w.glow = new T.Sprite(new T.SpriteMaterial({ map: glowTex, color: c, transparent: true, opacity: .34, depthWrite: false, blending: T.AdditiveBlending })); s.position.set(0, .45, (b?.max.z || .7) + .1); s.scale.set(2.3, 1.7, 1); w.add(s);
-      const p = w.pool = new T.Mesh(new T.PlaneGeometry(2.6, 2), new T.MeshBasicMaterial({ map: glowTex, color: c, transparent: true, opacity: .42, depthWrite: false, blending: T.AdditiveBlending })); p.rotation.x = -Math.PI / 2; p.position.set(0, .07, (b?.max.z || .7) + .3); w.add(p); this.#dress(w, look); }
+    if (MODELS[kind]?.group === 'house') { const c = look.glow || '#ffb45a', b = g.userData.box, s = w.glow = new T.Sprite(new T.SpriteMaterial({ map: glowTex, color: c, transparent: true, opacity: .13, depthWrite: false, blending: T.AdditiveBlending })); s.position.set(0, .45, (b?.max.z || .7) + .1); s.scale.set(2.3, 1.7, 1); w.add(s);
+      const p = w.pool = new T.Mesh(new T.PlaneGeometry(2.6, 2), new T.MeshBasicMaterial({ map: glowTex, color: c, transparent: true, opacity: .24, depthWrite: false, blending: T.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 })); p.rotation.x = -Math.PI / 2; p.position.set(0, .07, (b?.max.z || .7) + .3); w.add(p); this.#dress(w, look); }
     this.#inv(w); if (drop) { const y1 = y; this.tween(900, k => { w.position.y = y1 + (1 - k) * 5; w.rotation.z = (1 - k) * .25; }, t => { const n = 7.56, d = 2.75; return t < 1 / d ? n * t * t : t < 2 / d ? n * (t -= 1.5 / d) * t + .75 : t < 2.5 / d ? n * (t -= 2.25 / d) * t + .9375 : n * (t -= 2.625 / d) * t + .984; }, () => { this.#inv(w); this.dirty(); this.onland?.(w); }); setTimeout(() => this.puff(x, y, z), 330); }
     this.dirty(); return w;
   }
@@ -216,7 +221,7 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
     this.strings.traverse(o => o.geometry?.dispose()); this.strings.clear(); if (list.length < 2) return; const cols = ['#ffc36b', '#ff6a5a', '#ffe2a8', '#7fc7ff', '#7be0a0'], bulbs = [], wire = mat('#3b2a22');
     for (let i = 0; i < list.length - 1; i++) { const a = list[i], b = list[i + 1], top = w => V(w.position.x * 1.04, w.position.y + 1.75 * w.scale.y, w.position.z * 1.04), p = top(a), q = top(b), ang = Math.atan2(p.z, p.x); let d = Math.atan2(q.z, q.x) - ang; d = Math.atan2(Math.sin(d), Math.cos(d)); const r0 = Math.hypot(p.x, p.z), r1 = Math.hypot(q.x, q.z), pts = []; const n = 12; for (let k = 0; k <= n; k++) { const t = k / n, A = ang + d * t, r = lerp(r0, r1, t); pts.push(V(Math.cos(A) * r, lerp(p.y, q.y, t) - Math.sin(t * Math.PI) * .32, Math.sin(A) * r)); }
       const c = new T.CatmullRomCurve3(pts); this.strings.add(new T.Mesh(new T.TubeGeometry(c, 28, .009, 4), wire)); const m = Math.max(5, Math.round(c.getLength() / .24)); for (let k = 0; k < m; k++) bulbs.push(c.getPoint((k + .5) / m)); }
-    const im = this.bulbs = new T.InstancedMesh(new T.SphereGeometry(.042, 8, 6), new T.MeshBasicMaterial({ toneMapped: false }), bulbs.length), o = new T.Object3D(); bulbs.forEach((p, i) => { o.position.copy(p); o.position.y -= .035; o.updateMatrix(); im.setMatrixAt(i, o.matrix); im.setColorAt(i, new T.Color(cols[i % cols.length]).multiplyScalar(1.7)); }); this.strings.add(im);
+    const im = this.bulbs = new T.InstancedMesh(new T.SphereGeometry(.05, 10, 8), new T.MeshBasicMaterial({ toneMapped: false }), bulbs.length), o = new T.Object3D(); bulbs.forEach((p, i) => { o.position.copy(p); o.position.y -= .035; o.updateMatrix(); im.setMatrixAt(i, o.matrix); im.setColorAt(i, new T.Color(cols[i % cols.length]).multiplyScalar(1.05)); }); this.strings.add(im);
   }
 
   /* ---------- effects ---------- */
@@ -229,7 +234,7 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
     this.tween(2100, k => { const a = Math.min(1, k / .3), b = clamp((k - .3) / .7, 0, 1), e = ease(b); for (let i = 0; i < n; i++) { p[i * 3] = x + v[i].x * e * 1.6; p[i * 3 + 1] = lerp(y0, y1, ease(a)) + v[i].y * e * 1.6 - b * b * .8 - (a < 1 ? i * .006 : 0); p[i * 3 + 2] = z + v[i].z * e * 1.6; } g.attributes.position.needsUpdate = true; m.opacity = 1 - b * b; }, t => t, () => { this.inner.remove(o); g.dispose(); m.dispose(); }); }
   async lightUp(onBeat) {
     if (this.busy) return; this.busy = true; const hs = [...this.things.values()].filter(w => MODELS[w.userData.kind]?.group === 'house'), base = [this.moon.intensity, this.hemi.intensity, this.fire.intensity]; this.home();
-    const set = (w, v) => { const u = w.model.userData.u; if (u) u.lit.value = v; if (w.glow) w.glow.material.opacity = .34 * v; if (w.pool) w.pool.material.opacity = .42 * v; };
+    const set = (w, v) => { const u = w.model.userData.u; if (u) u.lit.value = v; if (w.glow) w.glow.material.opacity = .13 * v; if (w.pool) w.pool.material.opacity = .24 * v; };
     this.tween(900, k => { hs.forEach(w => set(w, 1 - k)); this.strings.visible = k < .8; this.moon.intensity = lerp(base[0], base[0] * .45, k); this.hemi.intensity = lerp(base[1], base[1] * .5, k); this.fire.intensity = lerp(base[2], 0, k); });
     await wait(1200); const gap = clamp(2600 / Math.max(1, hs.length), 120, 520); for (const w of hs) { this.tween(420, k => set(w, k * 1.0 + Math.sin(k * 3.14) * .9)); onBeat?.('house'); await wait(gap); }
     this.strings.visible = true; onBeat?.('string'); await wait(450); onBeat?.('tree'); this.tween(1400, k => { this.moon.intensity = lerp(base[0] * .45, base[0], k); this.hemi.intensity = lerp(base[1] * .5, base[1], k); this.fire.intensity = base[2] * (k + Math.sin(k * 3.14) * 1.6); }); this.star && this.tween(1400, k => this.star.scale.setScalar(1 + Math.sin(k * 3.14) * .8)); this.shake(.7); this.trainBoost = 1;
@@ -238,7 +243,7 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
 
   /* ---------- camera ---------- */
   home(now) { const g = { yaw: this.orbit.yaw, pitch: .19, dist: this.fit(), target: V(0, this.R * .26, 0) }; if (now) Object.assign(this.orbit, { ...g }); this.focused = null; this.goal = now ? null : g; }
-  focus(w, d = 5.4, up = .7) { const a = Math.atan2(w.position.x, w.position.z), f = w.rotation.y, yaw = MODELS[w.userData.kind]?.group === 'house' || w.userData.kind === 'me' ? f : a; let y = yaw; while (y - this.orbit.yaw > Math.PI) y -= 6.28318; while (y - this.orbit.yaw < -Math.PI) y += 6.28318; this.goal = { yaw: y, pitch: .16, dist: d / Math.min(1, this.cam.aspect * 1.25), target: w.position.clone().add(V(0, up, 0)) }; this.focused = w; }
+  focus(w, d = 5.4, up = .7) { const a = Math.atan2(w.position.x, w.position.z), f = w.rotation.y, yaw = MODELS[w.userData.kind]?.group === 'house' || w.userData.kind === 'me' ? f : a; let y = yaw; while (y - this.orbit.yaw > Math.PI) y -= 6.28318; while (y - this.orbit.yaw < -Math.PI) y += 6.28318; this.nearD = d / Math.min(1, this.cam.aspect * 1.25); this.goal = { yaw: y, pitch: .16, dist: this.nearD, target: w.position.clone().add(V(0, up, 0)) }; this.focused = w; }
   pick(ev, what = 'things') {
     const n = new T.Vector2(ev.clientX / innerWidth * 2 - 1, 1 - ev.clientY / innerHeight * 2), rc = new T.Raycaster(); rc.setFromCamera(n, this.cam);
     if (what === 'glass') { const h = rc.intersectObject(this.globe)[0]; return h && h.uv; }
@@ -249,6 +254,8 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
   screen(p) { const v = p.clone().project(this.cam); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight, v.z]; }
 
   frame(now) {
+    if (this.lost) return;
+    if (this.stale) { this.stale = false; this.resize(); }
     const dt = Math.min(.05, (now - (this.last || now)) / 1000); this.last = now; this.t += dt; const t = this.t, o = this.orbit;
     for (const w of [...this.tweens]) { const k = clamp((performance.now() - w.s) / w.ms, 0, 1); w.fn(w.e(k)); if (k >= 1) { this.tweens.splice(this.tweens.indexOf(w), 1); w.done?.(); } }
     if (this.goal) { const g = this.goal, k = 1 - Math.exp(-dt * 3.6); o.yaw = lerp(o.yaw, g.yaw, k); o.pitch = lerp(o.pitch, g.pitch, k); o.dist = lerp(o.dist, g.dist, k); o.target.lerp(g.target, k); if (Math.abs(o.dist - g.dist) < .02 && o.target.distanceTo(g.target) < .01) this.goal = null; }
@@ -256,15 +263,15 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
     const c = Math.cos(o.pitch), jx = (this.shakeE || 0) * .16 * this.R / 7; this.cam.position.set(o.target.x + Math.sin(o.yaw) * c * o.dist, o.target.y + Math.sin(o.pitch) * o.dist, o.target.z + Math.cos(o.yaw) * c * o.dist); this.cam.lookAt(o.target); if (jx > .01) this.cam.position.x += Math.sin(t * 34) * jx;
     this.shakeE = Math.max(0, (this.shakeE || 0) - dt * .22); this.snowU.sh.value = lerp(this.snowU.sh.value, Math.min(1, this.shakeE), 1 - Math.exp(-dt * 4)); this.snowU.sw.value += this.snowU.sh.value * dt * 1.6; this.snowU.t.value = this.glassMat.uniforms.t.value = t; this.snowU.px.value = this.r.domElement.height * 1.75;
     if (this.shakeE > .55) for (const w of this.things.values()) w.model.rotation.z = Math.sin(t * 26 + w.position.x * 3) * .035 * this.shakeE; else if (this.wasShaken) for (const w of this.things.values()) w.model.rotation.z = 0; this.wasShaken = this.shakeE > .55;
-    this.fire.intensity += (this.busy ? 0 : (26 + Math.sin(t * 7) * 1.4 - this.fire.intensity) * .1);
+    this.fire.intensity += (this.busy ? 0 : (15 + Math.sin(t * 1.3) * .5 - this.fire.intensity) * .1);
     this.ontick?.(t, dt); if (this.plate) this.plate.parent.rotation.y = o.yaw; this.#clear();
     this.puffT = (this.puffT || 0) + dt; if (this.puffT > .45) { this.puffT = 0; for (const w of this.things.values()) if (w.smoke) this.#chim(w); }
-    const inside = this.cam.position.distanceTo(this.globe.position) < this.R * 1.02; this.r.setRenderTarget(this.rt); this.r.clear(); const tm = this.r.toneMapping; this.r.toneMapping = T.NoToneMapping; this.r.render(this.inner, this.cam); this.r.toneMapping = tm; this.r.setRenderTarget(null);
+    const gd = this.cam.position.distanceTo(this.globe.position) / this.R, inside = gd < 1.2; this.glassMat.uniforms.k.value = T.MathUtils.smoothstep(gd, 1.24, 1.95); this.r.setRenderTarget(this.rt); this.r.clear(); const tm = this.r.toneMapping; this.r.toneMapping = T.NoToneMapping; this.r.render(this.inner, this.cam); this.r.toneMapping = tm; this.r.setRenderTarget(null);
     if (inside !== this.wasIn) { this.wasIn = inside; this.composer.passes[0].scene = inside ? this.inner : this.outer; } this.composer.render(dt); this.#perf(dt);
   }
-  #clear() { const f = this.focused, c = this.cam.position, t = f && f !== 1 ? f.position : null, hide = o => { if (!t) return false; const dx = t.x - c.x, dz = t.z - c.z, L = Math.hypot(dx, dz) || 1, px = o.position.x - c.x, pz = o.position.z - c.z, k = (px * dx + pz * dz) / L, side = Math.abs(px * dz - pz * dx) / L; return k < L - .1 && side < 2.5; }; for (const m of this.movers || []) if (m.userData.id !== 'balloon') m.visible = !hide(m); for (const [id, w] of this.things) if (w !== f && id !== 'tree' && !(f?.userData?.it && w.userData.it === f.userData.it) && !id.startsWith('draft')) w.visible = !hide(w); }
+  #clear() { const f = this.focused; this.near = !!f && f !== 1 && this.orbit.dist < (this.nearD || 9) * 1.4; }
   #chim(w) { const b = w.model.userData.box, d = MODELS[w.userData.kind]?.chim || [.35, .98, 0], s = new T.Sprite(new T.SpriteMaterial({ map: glowTex, color: w.smoke, transparent: true, opacity: 0, depthWrite: false })), p = w.localToWorld(V(d[0] * (b?.max.x || .6), d[1] * (b?.max.y || 1.4), d[2])); this.inner.add(s); this.tween(3200, k => { s.position.set(p.x + Math.sin(k * 4) * .14 + k * .25, p.y + k * 1.3, p.z); s.scale.setScalar(.16 + k * .55); s.material.opacity = Math.sin(k * 3.14) * .3; }, t => t, () => { this.inner.remove(s); s.material.dispose(); }); }
-  #perf(dt) { this.pf = this.pf || { n: 0, s: 0 }; this.pf.n++; this.pf.s += dt; if (this.pf.n > 90) { const fps = this.pf.n / this.pf.s; this.fps = fps; if (fps < 38 && this.dpr > 1 && !window.__still) { this.dpr = Math.max(1, this.dpr - .3); this.resize(); } else if (fps < 26 && this.bloom.enabled) this.bloom.enabled = false; this.pf = { n: 0, s: 0 }; } }
+#perf(dt) { if (this.t < 4) return; const p = this.pf ||= { n: 0, s: 0, cuts: 0 }; p.n++; p.s += dt; if (p.n < 120) return; const fps = p.n / p.s; this.fps = fps; p.n = p.s = 0; if (fps < 38 && this.dpr > 1 && p.cuts < 3 && !window.__still) { p.cuts++; this.want = Math.max(1, this.dpr * .8); this.stale = true; } }
 }
 export const wait = ms => new Promise(r => setTimeout(r, ms));
 
