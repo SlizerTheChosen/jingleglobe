@@ -6,7 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { MODELS, SKIES } from './catalog.js';
-import { rng, clamp, lerp, asset } from './util.js';
+import { rng, clamp, lerp, asset, bytes } from './util.js';
 
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 const mat = (color, o = {}) => new T.MeshStandardMaterial({ color, roughness: .75, ...o });
@@ -40,7 +40,7 @@ export class World {
     
     this.rt = new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples: lite ? 2 : 4 });
     this.orbit = { yaw: .5, pitch: .2, dist: 24, target: V(0, .4, 0), vy: 0, vp: 0 }; this.goal = null;
-    this.loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); this.cache = {};
+    this.loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); this.loader.register(p => { p.loadImageSource = async i => { const d = p.json.images[i], b = await p.getDependency('bufferView', d.bufferView), t = new T.Texture(await createImageBitmap(new Blob([b], { type: d.mimeType }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })); t.needsUpdate = true; return t; }; return { name: 'inline_images' }; }); this.cache = {};
     this.#sky(); this.#ground(); this.#glass(); this.#snow(); this.#base();
     this.composer = new EffectComposer(r, new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples: lite ? 0 : 4 }));
     this.composer.addPass(new RenderPass(this.outer, this.cam));
@@ -130,7 +130,7 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
       void main(){vec3 p=position;float sp=.05+.06*s.x;p.y=mod(p.y+1.-t*sp,2.)-1.;p.x+=sin(t*.5+s.y*40.)*.04;p.z+=cos(t*.4+s.z*40.)*.04;
       float an=sw*(1.4+s.x)*(1.3-length(p.xz));float c=cos(an),q=sin(an);p.xz=mat2(c,-q,q,c)*p.xz;p.y+=sh*sin(t*3.+s.w*30.)*.35;
       float d=length(p);p*=min(1.,.97/max(d,.001));a=(.35+.65*step(s.w,.28+sh*.9))*step(s.w,.28+sh*.9);ro=t*(s.x-.5)*3.+s.y*6.;
-      vec4 m=modelViewMatrix*vec4(p*R,1.);gl_Position=projectionMatrix*m;gl_PointSize=px*sz*(.07+.09*s.z)*R*.14/-m.z;}`,
+      vec4 m=modelViewMatrix*vec4(p*R,1.);gl_Position=projectionMatrix*m;gl_PointSize=min(px*sz*(.07+.09*s.z)*R*.14/-m.z,px*.03);a*=smoothstep(.7,2.4,-m.z);}`,
       fragmentShader: 'uniform sampler2D map;uniform vec3 col;uniform float op;varying float a,ro;void main(){vec2 p=gl_PointCoord-.5;float c=cos(ro),s=sin(ro);p=mat2(c,-s,s,c)*p*1.35+.5;if(p.x<0.||p.y<0.||p.x>1.||p.y>1.)discard;float m=texture2D(map,p).a*a*op;if(m<.02)discard;gl_FragColor=vec4(col,m);}' }));
     this.snow.frustumCulled = false; this.inner.add(this.snow);
   }
@@ -160,13 +160,12 @@ uniform sampler2D map,marks;uniform vec2 res;uniform float frost,t;varying vec3 
   load(kind) {
     return this.cache[kind] ??= (async () => {
       const d = MODELS[kind] || {}; let o;
-      try { o = (await this.loader.loadAsync(asset(`models/${kind}.glb`))).scene; } catch { o = this.#stand(kind); }
+      for (let n = 0; !o && n < 3; n++) try { o = (await this.loader.parseAsync(await bytes(`models/${kind}.glb`), '')).scene; } catch (e) { console.warn(kind, e); await wait(400 * (n + 1)); } if (!o) { this.onfail?.(kind); delete this.cache[kind]; o = new T.Group(); const m = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial({ visible: false })); o.add(m); }
       const g = new T.Group(); g.add(o); o.rotation.y = d.yaw ?? 0; o.updateMatrixWorld(true);
       let b = new T.Box3().setFromObject(g); const s = (d.h || 1.4) / (b.max.y - b.min.y); o.scale.multiplyScalar(s); o.updateMatrixWorld(true);
       b = new T.Box3().setFromObject(g); o.position.x -= (b.min.x + b.max.x) / 2; o.position.z -= (b.min.z + b.max.z) / 2; o.position.y -= b.min.y + (d.sink || 0); g.userData.box = new T.Box3().setFromObject(g); return g;
     })();
   }
-  #stand(kind) { const g = new T.Group(), c = '#a8672f'; if (MODELS[kind]?.group === 'house') { g.add(mesh(new T.BoxGeometry(1.3, .9, 1), mat(c), 0, .45, 0)); const r = mesh(new T.CylinderGeometry(.02, .98, .75, 4), mat('#c98a4b'), 0, 1.25, 0); r.rotation.y = Math.PI / 4; g.add(r, mesh(new T.BoxGeometry(.28, .5, .06), mat('#2f6b48'), -.25, .25, .5), mesh(new T.BoxGeometry(.3, .3, .06), mat('#ffb84d'), .3, .5, .5)); } else if (kind === 'tree') for (let i = 0; i < 5; i++) g.add(mesh(new T.ConeGeometry(1.15 - i * .2, .9, 20), mat('#2c6a47'), 0, .7 + i * .55, 0)); else g.add(mesh(new T.CapsuleGeometry(.4, .5, 6, 16), mat(c), 0, .65, 0)); return g; }
   async make(kind, look = {}) {
     if (CODE[kind]) { const g = CODE[kind](look); g.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; }); return g; }
     const src = await this.load(kind), g = src.clone(true), d = MODELS[kind] || {}, u = g.userData.u = { wall: { value: new T.Color(look.wall || '#fff') }, wallA: { value: look.wall ? 1 : 0 }, roof: { value: new T.Color(look.roof || '#fff') }, roofA: { value: look.roof ? 1 : 0 }, split: { value: (d.split ?? .55) * (d.h || 1.4) }, glow: { value: new T.Color(look.glow || '#ffb45a') }, lit: { value: look.dark ? 0 : 1 }, win: { value: Array.from({ length: 20 }, (_, i) => { const w = d.win?.[i]; return w ? new T.Vector4(...w.slice(1).map(v => v * d.h)) : new T.Vector4(9, 9, 9, 9); }) }, side: { value: Array.from({ length: 20 }, (_, i) => d.win?.[i]?.[0] ?? -1) }, pat: { value: ['none', 'stripe', 'dots', 'check', 'waves', 'stars'].indexOf(look.pattern || 'none') } };
